@@ -23,12 +23,9 @@ const SCALARS = [
   ['MODELS_ALIASES', 'models.aliases', 'json'],
   ['MODELS_STRIP_FREE_SUFFIX', 'models.strip_free_suffix', 'bool'],
   ['MODELS_FREE_ONLY', 'models.free_only', 'bool'],
-  ['MODELS_ACTIVE_PROBES', 'models.active_probes', 'bool'],
   ['MODELS_CATALOG', 'models.catalog', 'bool'],
   ['LOG_LEVEL', 'logging.level', 'string'],
   ['LOG_DUMP_REQUEST_BODIES', 'logging.dump_request_bodies', 'bool'],
-  ['WEBUI_ENABLED', 'webui.enabled', 'bool'],
-  ['WEBUI_SESSION_TTL_MINUTES', 'webui.session_ttl_minutes', 'int'],
   ['REASONING_EFFORT', 'reasoning.effort', 'string'],
   ['REASONING_EFFORT_BY_MODEL', 'reasoning.effort_by_model', 'json'],
 ];

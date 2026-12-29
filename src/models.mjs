@@ -255,10 +255,9 @@ export function decodeLaneEntries(entries) {
 }
 
 export class ModelCatalog {
-  constructor({ overrides = {}, pricing, availability = null } = {}) {
+  constructor({ overrides = {}, pricing } = {}) {
     this.overrides = new Map(Object.entries(overrides).filter(([model, protocol]) => model && isProtocol(protocol)));
     this.pricing = pricing;
-    this.availability = availability;
     this.zen = new Set();
     this.go = new Set();
     this.nativeProtocols = { [TIER_ZEN]: new Map(), [TIER_GO]: new Map() };
@@ -269,10 +268,6 @@ export class ModelCatalog {
     this.freeOnly = false;
     this.aliases = new Map();
     this.stripFreeSuffix = false;
-  }
-
-  isDisabled(model) {
-    return this.availability ? this.availability.disabled(model) : false;
   }
 
   setAliases(aliases, stripFreeSuffix) {
@@ -376,7 +371,6 @@ export class ModelCatalog {
 
   // route builds the plan for one model. Only the anonymous free lane exists.
   route(model, { hasAnonymous }) {
-    if (this.isDisabled(model)) return Object.assign(new Error(`model "${model}" is disabled after a failed availability check; restore it via /api/models/restore`), { status: 404, type: 'model_not_found' });
     const freeError = this.freeOnlyError(model);
     if (freeError) return freeError;
     const decision = this.anonymousDecision(model);

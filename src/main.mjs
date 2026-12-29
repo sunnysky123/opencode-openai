@@ -1,6 +1,6 @@
-// Process entry: load the configuration and serve the API and the read-only
-// WebUI console on one shared listener. Serverless-safe: no disk writes, no
-// background timers; discovery runs on demand and all state is in-memory.
+// Process entry: load the configuration and serve the API. Serverless-safe:
+// no disk writes, no background timers; discovery runs on demand and all
+// state is in-memory.
 import http from 'node:http';
 import path from 'node:path';
 import { parseListen, ConfigError } from './config.mjs';
@@ -11,8 +11,6 @@ import { Gateway } from './gateway/gateway.mjs';
 import { ANONYMOUS_ZEN_KEY } from './gateway/shaping.mjs';
 import { sendError, sendJson } from './gateway/http.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE } from './protocol/bridge.mjs';
-import { createAdminServer } from './admin/admin.mjs';
-import { AvailabilityStore, ProbeRunner } from './probes.mjs';
 
 function parseArgs(argv) {
   const args = { listen: '', envFile: '' };
@@ -26,9 +24,8 @@ function parseArgs(argv) {
 
 Configuration comes exclusively from OPENCODE2API_* environment variables (a
 .env file in the working directory is read first; real environment values
-win). The API and the read-only WebUI share one listener. Serverless-safe:
-no disk writes and no background timers; discovery runs on demand and all
-runtime state is in-memory for the instance lifetime.
+win). Serverless-safe: no disk writes and no background timers; discovery
+runs on demand and all runtime state is in-memory for the instance lifetime.
 `);
       process.exit(0);
     }
@@ -47,20 +44,15 @@ export class App {
     this.telemetry = telemetry;
     this.fetch = fetchImpl;
     this.pricing = new PricingRegistry();
-    this.availability = new AvailabilityStore({ logger: telemetry });
     this.catalog = new ModelCatalog({
       overrides: cfg.models.protocols,
       pricing: this.pricing,
-      availability: this.availability,
     });
     this.catalog.refreshSeconds = cfg.models.refresh_seconds;
     this.catalog.freeOnly = cfg.models.free_only;
     this.catalog.setAliases(cfg.models.aliases, cfg.models.strip_free_suffix);
-    this.gateway = new Gateway({ cfg, catalog: this.catalog, telemetry, fetchImpl, availability: this.availability });
-    this.probes = new ProbeRunner({ catalog: this.catalog, availability: this.availability, gateway: this.gateway, cfg, logger: telemetry, fetchImpl });
+    this.gateway = new Gateway({ cfg, catalog: this.catalog, telemetry, fetchImpl });
     this.server = null;
-    this.adminHandler = null;
-    this.apiBase = '';
     this.discovery = null;
     this.discoveredAt = 0;
   }
@@ -133,25 +125,6 @@ export class App {
   handleRequest(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
-    // The console shares this listener: /api/* and static assets go to the
-    // admin handler, inference routes to the gateway.
-    if (this.adminHandler && (pathname.startsWith('/api/') || !pathname.startsWith('/v1/') && pathname !== '/healthz')) {
-      // Admin data endpoints need the catalog too; without this the console
-      // renders empty lists on a cold instance until an inference request
-      // happens to trigger discovery. Static assets and auth skip discovery.
-      const needsCatalog = /^\/api\/(debug\/models|models\/availability|monitor|discover)$/.test(pathname);
-      if (needsCatalog) {
-        return Promise.resolve()
-          .then(() => this.ensureDiscovery())
-          .then(() => this.adminHandler(req, res))
-          .catch((error) => {
-            this.telemetry.error('admin handler failed', { error: error.stack || error.message, path: pathname });
-            if (!res.headersSent) sendJson(res, 500, { error: { code: 'internal_error', message: 'internal server error' } });
-            else res.end();
-          });
-      }
-      return this.adminHandler(req, res);
-    }
     const run = (handler) => Promise.resolve().then(handler).catch((error) => {
       this.telemetry.error('request handler failed', { error: error.stack || error.message, path: pathname });
       if (!res.headersSent) sendError(res, CHAT, 500, 'internal server error', 'server_error');
@@ -183,14 +156,12 @@ export class App {
 
   async listen() {
     const { host, port } = parseListen(this.args?.listen || this.cfg.listen);
-    this.adminHandler = this.cfg.webui.enabled ? createAdminServer(this) : null;
     await new Promise((resolve, reject) => {
       this.server = http.createServer((req, res) => this.handleRequest(req, res));
       this.server.once('error', reject);
       this.server.listen(port, host, resolve);
     });
-    this.telemetry.info('listening', { address: `${host}:${port}`, webui: this.cfg.webui.enabled });
-    this.apiBase = `http://127.0.0.1:${port}`;
+    this.telemetry.info('listening', { address: `${host}:${port}` });
   }
 
   async close() {

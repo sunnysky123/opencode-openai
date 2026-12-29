@@ -85,8 +85,10 @@ test('loadDotEnv never overwrites real environment values', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('env config needs no WebUI credential', () => {
-  const cfg = loadFromEnv({ env: { ...BASE }, dotenvPath: path.join(os.tmpdir(), 'no-such-env-file') });
-  assert.equal(cfg.webui.enabled, true);
-  assert.equal(cfg.webui.password, undefined);
+test('removed WebUI variables are ignored, not mapped', () => {
+  const raw = envToRaw({ ...BASE, OPENCODE2API_WEBUI_ENABLED: 'true', OPENCODE2API_WEBUI_SESSION_TTL_MINUTES: '60', OPENCODE2API_MODELS_ACTIVE_PROBES: 'true' });
+  assert.equal(raw.webui, undefined);
+  assert.equal(raw.models, undefined);
+  const cfg = loadFromEnv({ env: { ...BASE, OPENCODE2API_WEBUI_ENABLED: 'true' }, dotenvPath: path.join(os.tmpdir(), 'no-such-env-file') });
+  assert.equal(cfg.webui, undefined);
 });

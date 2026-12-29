@@ -25,9 +25,8 @@ export const DEFAULTS = Object.freeze({
   anonymous: true,
   upstream: { anonymous: ANONYMOUS_UPSTREAM, prompt_environment: {} },
   retry: { stream_resume_enabled: false, stream_resume_max_attempts: 1, stream_resume_timeout: 60 },
-  models: { refresh_seconds: 300, protocols: {}, aliases: {}, strip_free_suffix: false, free_only: false, active_probes: false, catalog: false },
+  models: { refresh_seconds: 300, protocols: {}, aliases: {}, strip_free_suffix: false, free_only: false, catalog: false },
   logging: { level: 'info', dump_request_bodies: false },
-  webui: { enabled: true, session_ttl_minutes: 720 },
   reasoning: { effort: '', effort_by_model: {} },
 });
 
@@ -48,9 +47,8 @@ const KNOWN_TOP = new Set(Object.keys(DEFAULTS));
 const KNOWN = {
   upstream: ['anonymous', 'prompt_environment'],
   retry: ['stream_resume_enabled', 'stream_resume_max_attempts', 'stream_resume_timeout'],
-  models: ['refresh_seconds', 'protocols', 'aliases', 'strip_free_suffix', 'free_only', 'active_probes', 'catalog'],
+  models: ['refresh_seconds', 'protocols', 'aliases', 'strip_free_suffix', 'free_only', 'catalog'],
   logging: ['level', 'dump_request_bodies'],
-  webui: ['enabled', 'session_ttl_minutes'],
   reasoning: ['effort', 'effort_by_model'],
 };
 
@@ -197,7 +195,6 @@ export function normalize(raw) {
   if (!(cfg.retry.stream_resume_timeout >= 1 && cfg.retry.stream_resume_timeout <= 86400)) throw new ConfigError('retry.stream_resume_timeout must be between 1 and 86400 seconds');
   cfg.models = merge(DEFAULTS.models, cfg.models);
   if (!(cfg.models.refresh_seconds >= 1)) throw new ConfigError('models.refresh_seconds must be at least 1');
-  cfg.models.active_probes = cfg.models.active_probes === true;
   cfg.models.catalog = cfg.models.catalog === true;
   cfg.models.strip_free_suffix = cfg.models.strip_free_suffix === true;
   cfg.models.free_only = cfg.models.free_only === true;
@@ -209,11 +206,6 @@ export function normalize(raw) {
   cfg.logging = merge(DEFAULTS.logging, cfg.logging);
   if (!['debug', 'info', 'warn', 'error'].includes(cfg.logging.level)) throw new ConfigError('logging.level must be debug, info, warn, or error');
   cfg.logging.dump_request_bodies = cfg.logging.dump_request_bodies === true;
-  cfg.webui = merge(DEFAULTS.webui, cfg.webui);
-  cfg.webui.enabled = cfg.webui.enabled !== false;
-  if (cfg.webui.enabled) {
-    if (!(cfg.webui.session_ttl_minutes >= 5 && cfg.webui.session_ttl_minutes <= 10080)) throw new ConfigError('webui.session_ttl_minutes must be between 5 and 10080');
-  }
   cfg.reasoning = merge(DEFAULTS.reasoning, cfg.reasoning);
   normalizeReasoning(cfg);
   normalizeAliases(cfg);
@@ -234,12 +226,6 @@ export function forcedEffort(cfg, model) {
   const byModel = cfg.reasoning.effort_by_model;
   if (Object.prototype.hasOwnProperty.call(byModel, model)) return byModel[model];
   return cfg.reasoning.effort;
-}
-
-// serialize renders a configuration as indented JSON (used for in-memory
-// cloning and the read-only admin view; nothing is written to disk).
-export function serialize(cfg) {
-  return `${JSON.stringify(cfg, null, 2)}\n`;
 }
 
 export function parseListen(address) {

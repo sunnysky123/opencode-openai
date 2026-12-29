@@ -23,7 +23,6 @@ function baseConfig(extra = {}) {
     listen: '127.0.0.1:0',
     server_keys: ['local-key'],
     anonymous: true,
-    webui: { enabled: false },
     ...extra,
   });
 }

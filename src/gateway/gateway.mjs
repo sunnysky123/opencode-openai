@@ -24,12 +24,11 @@ function v1ModelUserAgent(protocol) {
 }
 
 export class Gateway {
-  constructor({ cfg, catalog, telemetry, fetchImpl = fetch, availability = null }) {
+  constructor({ cfg, catalog, telemetry, fetchImpl = fetch }) {
     this.cfg = cfg;
     this.catalog = catalog;
     this.telemetry = telemetry;
     this.fetch = fetchImpl;
-    this.availability = availability;
     this.anonymous = { failures: 0, blockedUntil: 0, pausedUntil: 0 };
     this.requestEnvironment = { ...asObject(cfg.upstream.prompt_environment) };
   }

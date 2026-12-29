@@ -1,6 +1,6 @@
-// Structured JSON logging to stdout plus in-memory usage counters the admin
-// API serves. Nothing is written to disk and nothing persists across instance
-// restarts (serverless-friendly).
+// Structured JSON logging to stdout plus in-memory usage counters. Nothing
+// is written to disk and nothing persists across instance restarts
+// (serverless-friendly).
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
 const SECRET_KEYS = /key|token|secret|password|authorization|cookie|credential/i;
