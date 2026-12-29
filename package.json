@@ -1,0 +1,16 @@
+{
+  "name": "opencode2api-node",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node.js gateway for OpenCode Zen / Zen Go with OpenAI and Anthropic API compatibility",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "main": "server.mjs",
+  "bin": { "opencode2api": "server.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

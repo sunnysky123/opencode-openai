@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title data-i18n="doc.title">opencode2api 控制台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230a0a0a'/><circle cx='16' cy='16' r='8' fill='none' stroke='white' stroke-width='3'/><circle cx='16' cy='16' r='2.6' fill='white'/></svg>"
+    />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <link rel="stylesheet" href="/css/pages.css" />
+    <script src="/js/theme-init.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main" data-i18n="a11y.skip">跳到主要内容</a>
+
+    <section id="login" class="login-view">
+      <form id="login-form" class="login-card">
+        <div class="login-lang"><select class="lang-switch" data-lang-switch aria-label="语言"></select></div>
+        <h1 class="login-name" data-i18n="login.title">opencode2api 控制台</h1>
+        <div class="field">
+          <label for="login-key">API Key</label>
+          <input id="login-key" type="password" autocomplete="current-password" required placeholder="OPENCODE2API_SERVER_KEYS 中的任一启用密钥" />
+        </div>
+        <p id="login-error" class="form-error" role="alert"></p>
+        <button class="btn btn-primary btn-block" data-i18n="login.submit">登录</button>
+      </form>
+    </section>
+
+    <div id="app" class="app hidden">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-name">opencode2api</span>
+        </div>
+        <nav class="nav" aria-label="页面导航">
+          <div class="nav-group">
+            <div class="nav-group-title" data-i18n="nav.group.runtime">运行</div>
+            <button class="nav-item active" data-page="diagnostics" data-i18n="nav.diagnostics">诊断</button>
+          </div>
+          <div class="nav-group">
+            <div class="nav-group-title" data-i18n="nav.group.models">模型</div>
+            <button class="nav-item" data-page="models">模型列表</button>
+          </div>
+        </nav>
+        <div class="sidebar-foot">
+          <a
+            id="version"
+            href="https://github.com/jasonxu114514/opencode2api"
+            target="_blank"
+            rel="noopener noreferrer"
+            >版本 —</a
+          >
+        </div>
+      </aside>
+
+      <div class="content">
+        <header class="topbar">
+          <div>
+            <h1 id="page-title" class="page-title"></h1>
+            <p id="page-sub" class="page-sub"></p>
+          </div>
+          <div class="topbar-actions">
+            <button id="theme-toggle" class="btn btn-sm"></button>
+            <select class="lang-switch" data-lang-switch aria-label="语言"></select>
+            <button id="refresh-now" class="btn btn-sm" data-i18n="topbar.refresh">刷新</button>
+            <button id="logout" class="btn btn-sm btn-ghost" data-i18n="topbar.logout">退出</button>
+          </div>
+        </header>
+
+        <main id="main">
+          <section id="page-diagnostics" class="page hidden">
+            <div data-panel="playground" class="stack" role="tabpanel">
+              <div class="play-layout">
+                <form id="play-form" class="section">
+                  <div class="section-head">
+                    <div>
+                      <h2 class="section-title" data-i18n="playground.title">三协议请求台</h2>
+                      <p class="section-caption" data-i18n="playground.caption">服务端强制非流式，并经由真实 Gateway 路由。</p>
+                    </div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field">
+                      <label for="play-protocol" data-i18n="playground.protocol">入口协议</label>
+                      <select id="play-protocol">
+                        <option value="chat">Chat Completions</option>
+                        <option value="responses">Responses</option>
+                        <option value="anthropic">Anthropic Messages</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="play-model" data-i18n="playground.model">模型</label>
+                      <select id="play-model"></select>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="play-request" data-i18n="playground.request">请求 JSON</label>
+                    <textarea id="play-request" class="json-editor" spellcheck="false"></textarea>
+                  </div>
+                  <div class="actions">
+                    <button id="play-reset" type="button" class="btn btn-sm btn-ghost" data-i18n="playground.reset">
+                      重置模板
+                    </button>
+                    <button id="play-run" class="btn btn-sm btn-primary" data-i18n="playground.run">
+                      发送诊断请求
+                    </button>
+                  </div>
+                </form>
+                <section class="section">
+                  <div class="section-head">
+                    <div>
+                      <h2 class="section-title" data-i18n="playground.result.title">诊断结果</h2>
+                      <p id="play-state" class="section-caption" data-i18n="playground.result.idle">
+                        尚未发送请求。
+                      </p>
+                    </div>
+                  </div>
+                  <div id="play-facts" class="facts"></div>
+                  <div class="code-card">
+                    <div class="code-head">
+                      <span data-i18n="playground.output">原始响应</span>
+                      <button id="play-copy" type="button" class="btn btn-sm btn-ghost" data-i18n="common.copy">
+                        复制
+                      </button>
+                    </div>
+                    <pre id="play-output">{}</pre>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-models" class="page hidden">
+            <section class="section">
+              <div class="section-head">
+                <div>
+                  <h2 class="section-title">
+                    <span>模型列表</span>
+                    <span id="model-count" class="section-caption"></span>
+                  </h2>
+                  <p class="section-caption">当前可路由的模型。名称可直接填入 OPENAI_MODEL；免费模型可走匿名通道。</p>
+                </div>
+                <div class="key-actions">
+                  <input id="model-search" class="head-search" type="search" aria-label="搜索模型" placeholder="搜索模型名称…" />
+                  <button id="model-refresh" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <p id="model-status" class="section-caption" role="status" aria-live="polite"></p>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>模型名称</th>
+                      <th>上游协议</th>
+                      <th>路由</th>
+                      <th>匿名资格</th>
+                      <th>判断来源</th>
+                      <th>上下文</th>
+                      <th>输入 / 输出价格</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="model-list"></tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>
