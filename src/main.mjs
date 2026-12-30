@@ -8,6 +8,7 @@ import { loadFromEnv, ENV_PREFIX } from './env.mjs';
 import { Telemetry } from './telemetry.mjs';
 import { ModelCatalog, PricingRegistry, decodeCapabilities, decodeLaneEntries, fetchJson, fetchModels, CAPABILITIES_URL, v2UserAgent } from './models.mjs';
 import { Gateway } from './gateway/gateway.mjs';
+import { Transport } from './transport.mjs';
 import { sendError, sendJson } from './gateway/http.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE } from './protocol/bridge.mjs';
 
@@ -42,6 +43,7 @@ export class App {
     this.cfg = cfg;
     this.telemetry = telemetry;
     this.fetch = fetchImpl;
+    this.transport = new Transport({ cfg, fetchImpl });
     this.pricing = new PricingRegistry();
     this.catalog = new ModelCatalog({
       overrides: cfg.models.protocols,
@@ -50,7 +52,7 @@ export class App {
     this.catalog.refreshSeconds = cfg.models.refresh_seconds;
     this.catalog.freeOnly = cfg.models.free_only;
     this.catalog.setAliases(cfg.models.aliases, cfg.models.strip_free_suffix);
-    this.gateway = new Gateway({ cfg, catalog: this.catalog, telemetry, fetchImpl });
+    this.gateway = new Gateway({ cfg, catalog: this.catalog, telemetry, fetchImpl, transport: this.transport });
     this.server = null;
     this.discovery = null;
     this.discoveredAt = 0;
@@ -82,7 +84,7 @@ export class App {
     try {
       const [zenEntries, catalogData] = await Promise.allSettled([
         this.zenDiscovery(),
-        this.cfg.models.catalog ? readJson(CAPABILITIES_URL, this.fetch) : Promise.resolve(null),
+        this.cfg.models.catalog ? readJson(CAPABILITIES_URL, (url, init) => this.transport.fetch(url, init)) : Promise.resolve(null),
       ]);
       const zenList = zenEntries.status === 'fulfilled' ? zenEntries.value : [];
       const zen = zenList.length ? decodeLaneEntries(zenList) : null;
@@ -112,7 +114,7 @@ export class App {
     let lastError = null;
     for (const key of this.cfg.zen_keys) {
       try {
-        return await fetchModels(this.cfg.upstream.zen, key, this.fetch);
+        return await fetchModels(this.cfg.upstream.zen, key, (url, init) => this.transport.fetch(url, init));
       } catch (error) {
         lastError = error;
       }

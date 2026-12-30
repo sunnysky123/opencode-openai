@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { asArray, asObject, asString, firstString } from '../util.mjs';
+import { asArray, asObject, asString, firstString, stableJson } from '../util.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE, protocolPath } from '../protocol/bridge.mjs';
 import { CLIENT_TOOL_PREFIX, ToolRenames, clientToolWireName } from '../protocol/tools.mjs';
 import { V1_BUN_VERSION, V1_CLIENT_VERSION, V2_CLIENT_VERSION } from '../models.mjs';
@@ -28,7 +28,7 @@ Use the skill tool to load a skill when a task matches its description.
 <available_skills>
   <skill>
     <name>customize-opencode</name>
-    <description>Use ONLY when the user is editing or creating opencode's own configuration: opencode.json, opencode.jsonc, files under .opencode/, or ~/.config/opencode/. Also use when creating or fixing opencode agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use the user's own application code, or for any project that is not configuring opencode itself.</description>
+    <description>Use ONLY when the user is editing or creating opencode's own configuration: opencode.json, opencode.jsonc, files under .opencode/, or files under ~/.config/opencode/. Also use when creating or fixing opencode agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring opencode itself.</description>
     <location>&lt;built-in&gt;</location>
   </skill>
 </available_skills>`;
@@ -578,5 +578,5 @@ export function prepareFreeModelBody(body, protocol, v1, environment) {
   }
   if (!v1 && protocol === CHAT && ensureV2CompletionLimit(payload)) changed = true;
   if (!changed) return [body, renames];
-  return [JSON.stringify(payload), renames];
+  return [stableJson(payload), renames];
 }

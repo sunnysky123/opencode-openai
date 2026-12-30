@@ -91,3 +91,20 @@ export function randomId(prefix, bytes) {
 export function nowSeconds() {
   return Math.floor(Date.now() / 1000);
 }
+
+// stableJson serializes like Go's jsonutil.Marshal: object keys sorted
+// alphabetically (recursively), arrays keep their order, no whitespace and no
+// HTML escaping. Go's encoder turns its request maps into this byte layout, so
+// matching it keeps gateway bodies byte-identical to the Go implementation.
+export function stableJson(value) {
+  const sortValue = (input) => {
+    if (Array.isArray(input)) return input.map(sortValue);
+    if (input && typeof input === 'object') {
+      const out = {};
+      for (const key of Object.keys(input).sort()) out[key] = sortValue(input[key]);
+      return out;
+    }
+    return input;
+  };
+  return JSON.stringify(sortValue(value));
+}

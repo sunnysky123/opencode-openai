@@ -6,7 +6,7 @@
 
 > **匿名免费通道已移除。** 匿名流量在上游被大量拦截（直接 429），与上游建议一致，本网关只使用 Zen API Key 调用。请在 [opencode.ai](https://opencode.ai) 控制台获取 Zen API Key 并配置 `OPENCODE2API_ZEN_KEYS`。
 >
-> **注意：免费模型（`*-free`）的额度按账号/IP 限制，与是否携带 key 无关。** 上游对免费模型统一执行 `FreeUsageLimitError`（429）；额度用尽时携带 key 也无法继续，需要在控制台充值使用付费模型、订阅 OpenCode Go，或等待免费额度恢复。付费模型不受此限制。
+> **注意：免费模型（`*-free`）同时校验出口 IP 与客户端指纹。** 普通出口 IP 或非官方客户端的 TLS 指纹会被上游以 `FreeUsageLimitError`（429）拒绝；携带 key 也无法绕过。本网关已把请求形态（请求头、JSON、官方 prompt 与工具集）和 TLS cipher 列表对齐到官方客户端；不含内置代理，若当前网络出口 IP 仍被上游标记，需要在网络层更换出口。付费模型不受免费额度限制。
 
 ## 已实现功能
 
@@ -19,6 +19,7 @@
 | Zen 密钥通道：多 key 轮询、失败冷却、429/401/403 自动切换下一个 key | ✅ 唯一上游 |
 | 免费模型请求整形（官方 prompt 注入、工具改名、强制流式、流转 JSON）——上游对所有通道的免费模型都要求 agent 形态 | ✅ 仅免费模型；付费模型原样透传 |
 | 模型发现：Zen lane `/v1/models` 为主源（协议/价格/限制直读），能力目录可选补充 | ✅ |
+| 指纹对齐的上游传输：直连 TLS（官方客户端 17 项 cipher 列表、ALPN `http/1.1`）；Bun 风格 HTTP 报文与 JSON 序列化 | ✅ |
 | 思考档位映射与运维强制覆盖 | ✅ |
 | 流续传：Chat 纯文本流中断后的尽力续写 | ✅ |
 | JSON 结构化日志（仅 stdout） | ✅ |
@@ -27,11 +28,11 @@
 
 **云函数友好**：不写任何文件、没有后台定时器。所有运行时状态（模型目录、用量计数、密钥冷却）都保存在内存中，随实例销毁而消失；模型发现在首个请求时按需执行（每个刷新窗口一次）。
 
-未移植（见「与 Go 版的差异」）：WebUI、匿名免费通道、Go 密钥通道、OAuth 登录、WARP、TLS 指纹伪装、SOCKS5/HTTP 代理池。
+未移植（见「与 Go 版的差异」）：WebUI、匿名免费通道、Go 密钥通道、OAuth 登录、Go 版内置的 Cloudflare WARP 客户端、uTLS 级完整 ClientHello 伪装（Node 只能通过 OpenSSL 选项对齐 cipher 列表与 ALPN，已足够通过当前门禁）。
 
 ## 环境要求
 
-- Node.js 20 或更新（使用全局 `fetch`、`crypto`、`node:test`）。
+- Node.js 22 或更新（已在 22.22 实测；上游传输使用 `node:net`/`node:tls`、`crypto`、`node:test` 与 `zlib` 的 zstd 解压）。
 
 ## 快速开始（环境变量）
 
@@ -84,14 +85,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 ## 测试
 
 ```bash
-node --test test/
+node --test test/*.test.mjs
 ```
 
 ## 与 Go 版的差异
 
 - **纯 API，没有 WebUI。** 管理控制台、登录会话、请求测试台、模型列表页全部移除；只保留 `/v1/*` 推理接口与 `/healthz`。
 - **只有 Zen 密钥通道。** 匿名公共凭证（`public`）通道已移除——匿名流量在上游被大量拦截（429），改用 Zen API Key。免费模型在密钥通道上仍要求 agent 形态请求（官方 prompt、工具改名、强制流式），该整形逻辑保留并只作用于免费模型；付费模型原样透传。Go 密钥通道、OAuth 登录（设备码流程与连接注入）和 `prefer` 优先级未移植。多个 Zen key 轮询使用，429/401/403/5xx 失败的 key 进入 15 秒冷却并自动切换下一个 key。
-- **没有 WARP、TLS 指纹伪装和代理池。** Node 版使用 Node 标准 TLS 栈直连。
+- **没有 WARP 和代理池。** Node 版直接连接上游，不包含 Go 版内置的 Cloudflare WARP 客户端（WireGuard 握手），也不支持代理；出口 IP 受限时请在网络层解决（例如系统级 WARP 或 VPN/TUN）。
+- **TLS 指纹对齐到 cipher 层。** 免费模型门禁会检查 TLS ClientHello：本网关通过 OpenSSL 选项把 cipher 列表按官方 Bun 客户端的 17 项顺序发送（含 TLS 1.3 三套与对应 TLS 1.2 套件）、ALPN 仅 `http/1.1`，HTTP 报文与 JSON 序列化也按 Bun 布局生成；不包含 Go 版 uTLS 的扩展顺序/签名算法级完全一致伪装，但当前门禁下已能正常通过（实测同一网络出口、同一请求：默认 52 项 cipher 返回 429，对齐后返回 200）。
 - **没有轮换分组、额度面板和主动探测。** 模型别名（`OPENCODE2API_MODELS_ALIASES`）仍可用于自定义名称。
 - **没有配置文件。** Go 版持久化配置文件并从控制台编辑；本移植版只通过环境变量配置，不产生任何磁盘文件。
 

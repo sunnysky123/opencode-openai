@@ -15,7 +15,7 @@ const METADATA_REFRESH_MS = 24 * 3600 * 1000;
 
 export function isV1Upstream(baseUrl) {
   const trimmed = (baseUrl ?? '').trim().replace(/\/+$/, '').toLowerCase();
-  return trimmed === V1_BASE.toLowerCase();
+  return trimmed === V1_BASE.toLowerCase() || trimmed.endsWith('/zen');
 }
 
 export function v2UserAgent() {

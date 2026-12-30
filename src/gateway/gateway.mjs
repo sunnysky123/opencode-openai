@@ -5,7 +5,7 @@
 // Free models still require agent-shaped bodies on the key lane (the upstream
 // rejects unshaped free-tier requests on every lane), so they are shaped like
 // official CLI traffic and the stream is collapsed back for JSON clients.
-import { asObject, asString, firstString, randomId, sha256Hex } from '../util.mjs';
+import { asObject, asString, firstString, randomId, sha256Hex, stableJson } from '../util.mjs';
 import { TIER_ZEN, forcedEffort, keyFingerprint } from '../config.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE, ConversionError, StreamFailure, isMessageProtocol, protocolPath } from '../protocol/bridge.mjs';
 import { applyForcedEffort, prepareRequest } from '../protocol/request.mjs';
@@ -16,6 +16,7 @@ import { renameResponseTool, ChatStreamRenamer } from '../protocol/tools.mjs';
 import { deriveRequestIds, projectIdFor } from '../identity.mjs';
 import { isV1Upstream, v1UserAgent, v2UserAgent, V1_BUN_VERSION } from '../models.mjs';
 import { prepareFreeModelBody } from './shaping.mjs';
+import { Transport, isFreeUsageLimit } from '../transport.mjs';
 import { HttpError, MAX_UPSTREAM_BYTES, openSSE, readJsonBody, sendError, sendErrorFrom, sendJson } from './http.mjs';
 
 const V1_SDK = { [CHAT]: '4.0.23', [RESPONSES]: '4.0.40', [ANTHROPIC]: '4.0.46' };
@@ -26,11 +27,14 @@ function v1ModelUserAgent(protocol) {
 }
 
 export class Gateway {
-  constructor({ cfg, catalog, telemetry, fetchImpl = fetch }) {
+  constructor({ cfg, catalog, telemetry, fetchImpl = fetch, transport = null }) {
     this.cfg = cfg;
     this.catalog = catalog;
     this.telemetry = telemetry;
     this.fetch = fetchImpl;
+    // Outbound transport: direct TLS connection with the official client's
+    // cipher list and Bun-shaped HTTP layout.
+    this.transport = transport ?? new Transport({ cfg, fetchImpl });
     // Round-robin cursor and per-key cooldowns for the Zen key pool.
     this.zenCursor = 0;
     this.zenCooldowns = new Map();
@@ -202,7 +206,7 @@ export class Gateway {
       applyForcedEffort(target, prepared, forcedEffort(this.cfg, route.id));
     }
     prepared.model = route.aliased ? route.publicModel : route.id;
-    let encoded = JSON.stringify(prepared);
+    let encoded = stableJson(prepared);
     let renames = null;
     let shaped = false;
     if (target !== SYSTEM_ONE && this.catalog.isFreeModel(route.id)) {
@@ -296,24 +300,32 @@ export class Gateway {
     this.zenCooldowns.delete(keyFingerprint(key));
   }
 
-  // dispatch sends the request through the Zen key lane, the only tier.
+  // dispatch sends the request through the Zen key lane, the only tier,
+  // rotating the configured Zen keys. A free-usage-limit 429 is tied to the
+  // egress rather than the credential, so it is reported but does not cool
+  // the key.
   async dispatch(route, bodies, ids, context) {
     const attempts = [];
-    const plan = this.zenKeyPlan();
-    if (!plan.length) {
+    const keys = this.zenKeyPlan();
+    if (!keys.length) {
       throw new HttpError(503, 'no OpenCode Zen API key is configured for this request', 'proxy_error');
     }
     let lastError = null;
     let attempt = 0;
     let rateLimited = false;
-    for (const step of plan) {
+    const maxAttempts = Math.max(1, Math.min(12, keys.length));
+    for (const step of keys) {
+      if (attempt >= maxAttempts) break;
       attempt++;
       const outcome = await this.attempt(step, route, bodies, ids, context, attempt);
       attempts.push(outcome.summary);
       if (outcome.ok) return { ...outcome, attempts };
       lastError = outcome.error;
       rateLimited = rateLimited || outcome.rateLimited === true;
-      if (outcome.fatal) break;
+      if (outcome.fatal) {
+        if (lastError) throw Object.assign(lastError, { rateLimited });
+        throw new HttpError(502, 'all upstream attempts failed', 'upstream_error');
+      }
     }
     if (lastError) throw Object.assign(lastError, { rateLimited });
     throw new HttpError(502, 'all upstream attempts failed', 'upstream_error');
@@ -331,7 +343,7 @@ export class Gateway {
     const summary = { request_id: ids.request, time: new Date(started).toISOString(), attempt: attemptNumber, model: route.id, tier: step.tier, key_id: step.keyId, anonymous: false, protocol, status: 0, duration_ms: 0, error: '' };
     let response;
     try {
-      response = await this.fetch(endpoint, { method: 'POST', headers, body, signal: context.controller.signal });
+      response = await this.transport.fetch(endpoint, { method: 'POST', headers, body, signal: context.controller.signal });
     } catch (error) {
       summary.duration_ms = Date.now() - started;
       summary.error = error.message;
@@ -344,13 +356,17 @@ export class Gateway {
     if (!response.ok) {
       const text = await safeText(response);
       summary.error = redactUpstreamError(text);
-      this.noteKeyFailure(step.key, response.status);
+      const freeTier = isFreeUsageLimit(response.status, text);
+      if (!freeTier) this.noteKeyFailure(step.key, response.status);
+      if (freeTier) {
+        this.log('warn', 'free-tier limit reached on this egress', { event: 'free_tier_limit', request_id: ids.request, model: route.id, status: response.status });
+      }
       const lower = text.toLowerCase();
       if (response.status === 404 && /model|not found|unavailable/.test(lower)) {
         return { ok: false, fatal: true, error: new HttpError(404, `model "${route.publicModel}" was not found in the upstream model catalog`, 'model_not_found'), summary };
       }
       if (response.status === 401 || response.status === 403) {
-        return { ok: false, fatal: false, error: upstreamHttpError(response.status, text), summary };
+        return { ok: false, fatal: false, rateLimited: freeTier, error: upstreamHttpError(response.status, text), summary };
       }
       return { ok: false, fatal: false, rateLimited: response.status === 429, error: upstreamHttpError(response.status, text), summary };
     }
@@ -387,7 +403,7 @@ export class Gateway {
         if (resumable) {
           const resumeSegment = async (partial, reasoning) => {
             const body = buildContinuationBody(originalBody, partial, reasoning);
-            const response = await this.fetch(this.endpointFor(baseURL, CHAT), {
+            const response = await this.transport.fetch(this.endpointFor(baseURL, CHAT), {
               method: 'POST',
               headers,
               body,
@@ -493,22 +509,23 @@ export class Gateway {
   }
 
   async dispatchSystemOne(route, body, ids, { controller }) {
-    const plan = this.zenKeyPlan();
+    const keys = this.zenKeyPlan();
     let lastError = null;
-    for (const step of plan) {
+    for (const step of keys) {
       const baseURL = this.baseForTier();
       const protocol = route.protocols[step.tier] ?? route.protocol;
       const endpoint = this.endpointFor(baseURL, SYSTEM_ONE);
       const headers = this.headersFor(baseURL, SYSTEM_ONE, ids, step.key);
       let response;
       try {
-        response = await this.fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, model: route.id }), signal: controller.signal });
+        response = await this.transport.fetch(endpoint, { method: 'POST', headers, body: stableJson({ ...body, model: route.id }), signal: controller.signal });
       } catch (error) {
         lastError = new HttpError(502, `upstream transport failed: ${error.message}`, 'upstream_error');
         continue;
       }
       if (!response.ok) {
-        lastError = upstreamHttpError(response.status, await safeText(response));
+        const text = await safeText(response);
+        lastError = upstreamHttpError(response.status, text);
         continue;
       }
       const text = await response.text();
