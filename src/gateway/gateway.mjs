@@ -1,7 +1,10 @@
 // The inference gateway: authenticates the caller, resolves the model to a
-// route, converts the request to the anonymous lane's native protocol, sends
-// it upstream, and converts the response or stream back to the client's
-// protocol. Only the anonymous free tier exists in this build.
+// route, converts the request to the Zen lane's native protocol, sends it
+// upstream with a configured Zen API key, and converts the response or stream
+// back to the client's protocol. Only the Zen key lane exists in this build.
+// Free models still require agent-shaped bodies on the key lane (the upstream
+// rejects unshaped free-tier requests on every lane), so they are shaped like
+// official CLI traffic and the stream is collapsed back for JSON clients.
 import { asObject, asString, firstString, randomId, sha256Hex } from '../util.mjs';
 import { TIER_ZEN, forcedEffort, keyFingerprint } from '../config.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE, ConversionError, StreamFailure, isMessageProtocol, protocolPath } from '../protocol/bridge.mjs';
@@ -11,13 +14,12 @@ import { StreamEncoder, collapseStream, forwardStream, isClientCanceled, transco
 import { buildContinuationBody, forwardStreamResumable } from '../protocol/resume.mjs';
 import { renameResponseTool, ChatStreamRenamer } from '../protocol/tools.mjs';
 import { deriveRequestIds, projectIdFor } from '../identity.mjs';
-import { isV1Upstream, v1UserAgent, v2UserAgent } from '../models.mjs';
-import { ANONYMOUS_ZEN_KEY, V1_BUN_VERSION, prepareAnonymousBody, v2EndpointPath } from './shaping.mjs';
+import { isV1Upstream, v1UserAgent, v2UserAgent, V1_BUN_VERSION } from '../models.mjs';
+import { prepareFreeModelBody } from './shaping.mjs';
 import { HttpError, MAX_UPSTREAM_BYTES, openSSE, readJsonBody, sendError, sendErrorFrom, sendJson } from './http.mjs';
 
 const V1_SDK = { [CHAT]: '4.0.23', [RESPONSES]: '4.0.40', [ANTHROPIC]: '4.0.46' };
-const FREE_TIER_BLOCK_SECONDS = 15 * 60;
-const ANONYMOUS_BACKOFF = { threshold: 6, baseMs: 3600_000, maxMs: 24 * 3600_000 };
+const KEY_COOLDOWN_MS = 15_000;
 
 function v1ModelUserAgent(protocol) {
   return `${v1UserAgent()} ai-sdk/provider-utils/${V1_SDK[protocol] ?? V1_SDK.chat} runtime/bun/${V1_BUN_VERSION}`;
@@ -29,7 +31,9 @@ export class Gateway {
     this.catalog = catalog;
     this.telemetry = telemetry;
     this.fetch = fetchImpl;
-    this.anonymous = { failures: 0, blockedUntil: 0, pausedUntil: 0 };
+    // Round-robin cursor and per-key cooldowns for the Zen key pool.
+    this.zenCursor = 0;
+    this.zenCooldowns = new Map();
     this.requestEnvironment = { ...asObject(cfg.upstream.prompt_environment) };
   }
 
@@ -50,8 +54,8 @@ export class Gateway {
     return { key, fingerprint: id, name: entry?.name || '' };
   }
 
-  hasAnonymous() {
-    return this.cfg.anonymous === true;
+  hasZenKeys() {
+    return this.cfg.zen_keys.length > 0;
   }
 
   resolveModel(publicModel) {
@@ -64,7 +68,7 @@ export class Gateway {
     if (!this.catalog.catalogPending && !this.catalog.known(upstreamId)) {
       throw Object.assign(new HttpError(404, `model "${publicModel}" was not found in the upstream model catalog`, 'model_not_found', 'model'), { publicModel });
     }
-    const route = this.catalog.route(upstreamId, { hasAnonymous: this.hasAnonymous() });
+    const route = this.catalog.route(upstreamId, { hasZenKeys: this.hasZenKeys() });
     if (route instanceof Error) {
       route.publicModel = publicModel;
       throw route;
@@ -128,13 +132,14 @@ export class Gateway {
       return sendError(res, protocol, 400, `the model does not use the ${SYSTEM_ONE} protocol`, 'invalid_request_error', ids.request, 'model');
     }
 
-    let bodies;
+    let prepared;
     try {
-      bodies = this.prepareBodies(protocol, route, body, environment);
+      prepared = this.prepareBodies(protocol, route, body, environment);
     } catch (error) {
       if (error instanceof ConversionError) return sendError(res, protocol, 400, error.message, 'invalid_request_error', ids.request);
       throw error;
     }
+    const { bodies, renames, shaped } = prepared;
     if (this.telemetry.threshold <= 10 && this.cfg.logging.dump_request_bodies) this.dumpBodies(route, bodies, ids);
 
     const controller = new AbortController();
@@ -145,7 +150,7 @@ export class Gateway {
 
     let outcome;
     try {
-      outcome = await this.dispatch(route, bodies, ids, { controller, stream, res, sink, protocol });
+      outcome = await this.dispatch(route, bodies, ids, { controller, stream, res, sink, protocol, renames, shaped });
     } catch (error) {
       if (isClientCanceled(controller.signal, error)) {
         this.log('debug', 'client canceled request', { ...logFields, event: 'client_canceled' });
@@ -183,7 +188,9 @@ export class Gateway {
     return body.state !== undefined && body.questions !== undefined && typeof body.questions === 'object';
   }
 
-  // prepareBodies converts the client body into the anonymous lane's protocol.
+  // prepareBodies converts the client body into the Zen lane's protocol and
+  // shapes free-model bodies like official CLI traffic (the upstream rejects
+  // unshaped free-tier requests on every lane, including the key lane).
   prepareBodies(protocol, route, body, environment) {
     const target = route.protocol;
     let prepared;
@@ -191,11 +198,20 @@ export class Gateway {
       prepared = { ...body };
       if (target !== SYSTEM_ONE) throw new ConversionError('the model uses an upstream protocol that opencode2api does not expose');
     } else {
-      prepared = prepareRequest(protocol, target, body, this.cfg.upstream.anonymous);
+      prepared = prepareRequest(protocol, target, body, this.cfg.upstream.zen);
       applyForcedEffort(target, prepared, forcedEffort(this.cfg, route.id));
     }
     prepared.model = route.aliased ? route.publicModel : route.id;
-    return { [route.tier]: JSON.stringify(prepared) };
+    let encoded = JSON.stringify(prepared);
+    let renames = null;
+    let shaped = false;
+    if (target !== SYSTEM_ONE && this.catalog.isFreeModel(route.id)) {
+      const [normalized, registry] = prepareFreeModelBody(encoded, target, isV1Upstream(this.cfg.upstream.zen), environment ?? this.requestEnvironment);
+      renames = registry;
+      shaped = normalized !== encoded;
+      encoded = normalized;
+    }
+    return { bodies: { [route.tier]: encoded }, renames, shaped };
   }
 
   dumpBodies(route, bodies, ids) {
@@ -206,13 +222,12 @@ export class Gateway {
   }
 
   baseForTier() {
-    return this.cfg.upstream.anonymous;
+    return this.cfg.upstream.zen;
   }
 
   endpointFor(baseURL, protocol) {
     const trimmed = baseURL.replace(/\/+$/, '');
     let endpoint = trimmed + protocolPath(protocol);
-    if (!isV1Upstream(baseURL)) endpoint = trimmed + v2EndpointPath(baseURL, protocol);
     if (protocol === ANTHROPIC && !isV1Upstream(baseURL)) endpoint = withAnthropicBeta(endpoint);
     return endpoint;
   }
@@ -254,42 +269,39 @@ export class Gateway {
     return headers;
   }
 
-  // anonymousLaneState reports whether the anonymous lane may be attempted.
-  anonymousLaneState() {
+  // zenKeyPlan orders the configured keys round-robin, skipping keys still in
+  // cooldown; if every key is cooling down the full pool is returned so a
+  // request is never rejected purely because of recent failures.
+  zenKeyPlan() {
+    const keys = this.cfg.zen_keys;
     const now = Date.now();
-    if (this.anonymous.pausedUntil > now) return { allowed: false, pausedUntil: this.anonymous.pausedUntil };
-    if (this.anonymous.blockedUntil > now) return { allowed: false, blockedUntil: this.anonymous.blockedUntil };
-    return { allowed: true };
+    const ordered = [];
+    for (let i = 0; i < keys.length; i++) {
+      const index = (this.zenCursor + i) % keys.length;
+      ordered.push(keys[index]);
+    }
+    this.zenCursor = (this.zenCursor + 1) % keys.length;
+    const ready = ordered.filter((key) => (this.zenCooldowns.get(keyFingerprint(key)) ?? 0) <= now);
+    const chosen = ready.length ? ready : ordered;
+    return chosen.map((key) => ({ tier: TIER_ZEN, anonymous: false, key, keyId: keyFingerprint(key) }));
   }
 
-  noteAnonymousFailure(status) {
-    if (status === 429) this.anonymous.blockedUntil = Date.now() + FREE_TIER_BLOCK_SECONDS * 1000;
-    this.anonymous.failures++;
-    if (this.anonymous.failures >= ANONYMOUS_BACKOFF.threshold) {
-      const pause = Math.min(ANONYMOUS_BACKOFF.baseMs * 2 ** (this.anonymous.failures - ANONYMOUS_BACKOFF.threshold), ANONYMOUS_BACKOFF.maxMs);
-      this.anonymous.pausedUntil = Date.now() + pause;
-      this.log('warn', 'anonymous lane circuit breaker opened', { event: 'anonymous_breaker_open', paused_for_ms: pause });
+  noteKeyFailure(key, status) {
+    if (status === 429 || status === 401 || status === 403 || status === 0 || status >= 500) {
+      this.zenCooldowns.set(keyFingerprint(key), Date.now() + KEY_COOLDOWN_MS);
     }
   }
 
-  noteAnonymousSuccess() {
-    this.anonymous.failures = 0;
-    this.anonymous.blockedUntil = 0;
-    this.anonymous.pausedUntil = 0;
+  noteKeySuccess(key) {
+    this.zenCooldowns.delete(keyFingerprint(key));
   }
 
-  // dispatch sends the request through the anonymous lane, the only tier.
+  // dispatch sends the request through the Zen key lane, the only tier.
   async dispatch(route, bodies, ids, context) {
     const attempts = [];
-    const state = this.anonymousLaneState();
-    if (!state.allowed) {
-      if (state.pausedUntil) throw new HttpError(503, 'the anonymous free-tier lane is paused after repeated failures; wait and retry later', 'free_tier_lane_paused');
-      throw new HttpError(503, 'the free tier has blocked this egress temporarily (HTTP 429); wait and retry later', 'free_tier_ip_blocked');
-    }
-    const plan = [];
-    if (route.anonymous && this.hasAnonymous()) plan.push({ tier: TIER_ZEN, anonymous: true, key: ANONYMOUS_ZEN_KEY, keyId: 'anonymous' });
+    const plan = this.zenKeyPlan();
     if (!plan.length) {
-      throw new HttpError(503, 'the anonymous free-tier lane is not available for this request', 'proxy_error');
+      throw new HttpError(503, 'no OpenCode Zen API key is configured for this request', 'proxy_error');
     }
     let lastError = null;
     let attempt = 0;
@@ -314,14 +326,9 @@ export class Gateway {
     const targetProtocol = protocol;
     let body = bodies[step.tier];
     if (!body) body = bodies[route.tier];
-    let renames = null;
-    const originalBody = body;
-    if (protocol !== SYSTEM_ONE && step.anonymous) {
-      [body, renames] = prepareAnonymousBody(body, protocol, isV1Upstream(baseURL), this.requestEnvironment);
-    }
     const endpoint = this.endpointFor(baseURL, protocol);
     const headers = this.headersFor(baseURL, protocol, ids, step.key);
-    const summary = { request_id: ids.request, time: new Date(started).toISOString(), attempt: attemptNumber, model: route.id, tier: step.tier, key_id: step.keyId, anonymous: step.anonymous, protocol, status: 0, duration_ms: 0, error: '' };
+    const summary = { request_id: ids.request, time: new Date(started).toISOString(), attempt: attemptNumber, model: route.id, tier: step.tier, key_id: step.keyId, anonymous: false, protocol, status: 0, duration_ms: 0, error: '' };
     let response;
     try {
       response = await this.fetch(endpoint, { method: 'POST', headers, body, signal: context.controller.signal });
@@ -329,7 +336,7 @@ export class Gateway {
       summary.duration_ms = Date.now() - started;
       summary.error = error.message;
       if (isClientCanceled(context.controller.signal, error)) return { ok: false, fatal: true, error: new HttpError(499, 'client closed request', 'client_canceled'), summary };
-      this.noteAnonymousFailure(0);
+      this.noteKeyFailure(step.key, 0);
       return { ok: false, fatal: false, error: new HttpError(502, `upstream transport failed: ${error.message}`, 'upstream_error'), summary };
     }
     summary.status = response.status;
@@ -337,7 +344,7 @@ export class Gateway {
     if (!response.ok) {
       const text = await safeText(response);
       summary.error = redactUpstreamError(text);
-      this.noteAnonymousFailure(response.status);
+      this.noteKeyFailure(step.key, response.status);
       const lower = text.toLowerCase();
       if (response.status === 404 && /model|not found|unavailable/.test(lower)) {
         return { ok: false, fatal: true, error: new HttpError(404, `model "${route.publicModel}" was not found in the upstream model catalog`, 'model_not_found'), summary };
@@ -347,13 +354,13 @@ export class Gateway {
       }
       return { ok: false, fatal: false, rateLimited: response.status === 429, error: upstreamHttpError(response.status, text), summary };
     }
-    this.noteAnonymousSuccess();
-    const usage = await this.relayResponse({ response, route, protocol: targetProtocol, clientProtocol: context.protocol, ids, stream: context.stream, renames, res: context.res, sink: context.sink, model: route.publicModel, step, baseURL, headers, originalBody: body, controller: context.controller });
-    return { ok: true, tier: step.tier, keyId: step.keyId, anonymous: step.anonymous, usage, summary: { ...summary, status: response.status } };
+    this.noteKeySuccess(step.key);
+    const usage = await this.relayResponse({ response, route, protocol: targetProtocol, clientProtocol: context.protocol, ids, stream: context.stream, renames: context.renames, shaped: context.shaped, res: context.res, sink: context.sink, model: route.publicModel, step, baseURL, headers, originalBody: body, controller: context.controller });
+    return { ok: true, tier: step.tier, keyId: step.keyId, anonymous: false, usage, summary: { ...summary, status: response.status } };
   }
 
   // relayResponse converts and writes the upstream response for the client.
-  async relayResponse({ response, route, protocol, clientProtocol, ids, stream, renames, res, sink, model, step, baseURL, headers, originalBody, controller }) {
+  async relayResponse({ response, route, protocol, clientProtocol, ids, stream, renames, shaped, res, sink, model, step, baseURL, headers, originalBody, controller }) {
     const contentType = response.headers.get('content-type') ?? '';
     const isSSE = contentType.includes('text/event-stream');
     if (stream) {
@@ -375,7 +382,7 @@ export class Gateway {
         let renamer = null;
         if (renames && !renames.empty && clientProtocol === CHAT) renamer = new ChatStreamRenamer(renames);
         const wrapped = renamer ? renameChatStream(upstream, renamer) : upstream;
-        const resumable = this.cfg.retry.stream_resume_enabled && clientProtocol === CHAT && step?.anonymous && route.protocol === CHAT && (!renames || renames.empty);
+        const resumable = this.cfg.retry.stream_resume_enabled && clientProtocol === CHAT && route.protocol === CHAT && (!renames || renames.empty);
         let result;
         if (resumable) {
           const resumeSegment = async (partial, reasoning) => {
@@ -389,7 +396,7 @@ export class Gateway {
             if (!response.ok || !(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
               throw new Error('stream continuation did not return a successful SSE response');
             }
-            this.log('info', 'anonymous stream continued', { event: 'stream_continued', request_id: ids.request, model: route.id });
+            this.log('info', 'stream continued', { event: 'stream_continued', request_id: ids.request, model: route.id });
             return response.body;
           };
           result = await forwardStreamResumable(wrapped, model, (frame) => sink.write(frame), this.signalFor(res), resumeSegment, this.cfg.retry.stream_resume_max_attempts);
@@ -408,8 +415,8 @@ export class Gateway {
       return usage;
     }
     if (isSSE) {
-      // A non-streaming client received a stream (the free tier only streams):
-      // collapse it back into a single JSON document.
+      // A non-streaming client received a stream (shaped free-model requests
+      // are force-streamed): collapse it back into a single JSON document.
       let text;
       if (protocol === clientProtocol) text = await collapseStream(response.body, protocol, model);
       else {
@@ -486,8 +493,7 @@ export class Gateway {
   }
 
   async dispatchSystemOne(route, body, ids, { controller }) {
-    const plan = [];
-    if (route.anonymous && this.hasAnonymous()) plan.push({ tier: TIER_ZEN, anonymous: true, key: ANONYMOUS_ZEN_KEY, keyId: 'anonymous' });
+    const plan = this.zenKeyPlan();
     let lastError = null;
     for (const step of plan) {
       const baseURL = this.baseForTier();
@@ -528,19 +534,19 @@ export class Gateway {
     } catch (error) {
       return sendErrorFrom(res, CHAT, error);
     }
-    const models = this.catalog.list({ hasAnonymous: this.hasAnonymous() });
+    const models = this.catalog.list({ hasZenKeys: this.hasZenKeys() });
     sendJson(res, 200, { object: 'list', data: models });
   }
 
   handleHealth(res) {
     const snapshot = this.catalog.snapshot();
-    const state = this.anonymousLaneState();
     const ready = !this.catalog.catalogPending;
+    const now = Date.now();
+    const cooling = this.cfg.zen_keys.filter((key) => (this.zenCooldowns.get(keyFingerprint(key)) ?? 0) > now).length;
     const body = {
       status: ready ? (this.catalog.stale ? 'degraded' : 'ok') : 'unavailable',
       models: snapshot,
-      credentials: { anonymous: this.cfg.anonymous },
-      anonymous_lane: state.allowed ? 'open' : state.pausedUntil ? 'paused' : 'blocked',
+      credentials: { zen_keys: this.cfg.zen_keys.length, zen_keys_cooling: cooling },
     };
     sendJson(res, ready ? 200 : 503, body);
   }
@@ -639,7 +645,7 @@ function renameChatStream(stream, renamer) {
   });
 }
 
-function rewriteLine(line, renamer, final = false) {
+function rewriteLine(line, renamer) {
   const match = /^data:\s?(.*)$/s.exec(line.replace(/\r?\n$/, ''));
   if (!match || match[1] === '[DONE]') return line;
   const rewritten = renamer.rewrite(match[1]);
@@ -696,3 +702,4 @@ function renameFrame(frame, protocol, renames) {
   }
   return out.join('\n');
 }
+

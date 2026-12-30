@@ -1,7 +1,9 @@
-// Free-model request shaping: the anonymous free tier only serves agent-shaped
-// streaming requests that carry the official CLI system prompt and tool set.
-// This module injects the prompt, renames client tools to opaque wire names,
-// appends the official tools, and restores client names in responses.
+// Free-model request shaping: the upstream free tier only serves agent-shaped
+// streaming requests that carry the official CLI system prompt and tool set —
+// on every lane, including the Zen key lane. This module injects the prompt,
+// renames client tools to opaque wire names, appends the official tools, and
+// the registry restores client names in responses. Paid models pass through
+// untouched.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +21,6 @@ const TOOLS_V2_RAW = JSON.parse(fs.readFileSync(path.join(here, 'assets', 'openc
 const TOOLS_V1_RAW = JSON.parse(fs.readFileSync(path.join(here, 'assets', 'opencode_tools_v1.json'), 'utf8'));
 
 export const PROMPT_MARKER = 'You are opencode, an interactive CLI tool';
-export const ANONYMOUS_ZEN_KEY = 'public';
 export const V2_COMPLETION_LIMIT = 32000;
 
 const OPENCODE_SKILLS = `Skills provide specialized instructions and workflows for specific tasks.
@@ -516,7 +517,7 @@ export function injectOfficialPrompt(payload, protocol, v1, environment) {
   }
 }
 
-export function ensureAnonymousChatUsage(payload, protocol) {
+export function ensureFreeChatUsage(payload, protocol) {
   if (protocol !== CHAT) return false;
   if (payload.stream !== true) return false;
   const options = asObject(payload.stream_options);
@@ -550,9 +551,9 @@ export function v2EndpointPath(baseUrl, protocol) {
   return `/${family}${protocolPath(protocol)}`;
 }
 
-// prepareAnonymousBody returns the body normalized for the free tier and the
+// prepareFreeModelBody returns the body normalized for the free tier and the
 // renames the response must restore.
-export function prepareAnonymousBody(body, protocol, v1, environment) {
+export function prepareFreeModelBody(body, protocol, v1, environment) {
   if (protocol === SYSTEM_ONE) return [body, null];
   let payload;
   try {
@@ -566,7 +567,7 @@ export function prepareAnonymousBody(body, protocol, v1, environment) {
     payload.stream = true;
     changed = true;
   }
-  if (ensureAnonymousChatUsage(payload, protocol)) changed = true;
+  if (ensureFreeChatUsage(payload, protocol)) changed = true;
   if (injectOfficialPrompt(payload, protocol, v1, environment)) changed = true;
   let renames = null;
   if (!isTitleGenerationRequest(payload)) {

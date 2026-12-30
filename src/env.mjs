@@ -12,8 +12,7 @@ export const ENV_PREFIX = 'OPENCODE2API_';
 // scalar maps a variable onto a dotted config path; kind selects the parse.
 const SCALARS = [
   ['LISTEN', 'listen', 'string'],
-  ['ANONYMOUS', 'anonymous', 'bool'],
-  ['UPSTREAM_ANONYMOUS', 'upstream.anonymous', 'string'],
+  ['UPSTREAM_ZEN', 'upstream.zen', 'string'],
   ['PROMPT_ENVIRONMENT', 'upstream.prompt_environment', 'json'],
   ['RETRY_STREAM_RESUME_ENABLED', 'retry.stream_resume_enabled', 'bool'],
   ['RETRY_STREAM_RESUME_MAX_ATTEMPTS', 'retry.stream_resume_max_attempts', 'int'],
@@ -32,6 +31,7 @@ const SCALARS = [
 
 const LISTS = [
   ['SERVER_KEYS', 'server_keys'],
+  ['ZEN_KEYS', 'zen_keys'],
 ];
 
 function setPath(target, dotted, value) {

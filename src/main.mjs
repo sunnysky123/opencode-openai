@@ -8,7 +8,6 @@ import { loadFromEnv, ENV_PREFIX } from './env.mjs';
 import { Telemetry } from './telemetry.mjs';
 import { ModelCatalog, PricingRegistry, decodeCapabilities, decodeLaneEntries, fetchJson, fetchModels, CAPABILITIES_URL, v2UserAgent } from './models.mjs';
 import { Gateway } from './gateway/gateway.mjs';
-import { ANONYMOUS_ZEN_KEY } from './gateway/shaping.mjs';
 import { sendError, sendJson } from './gateway/http.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE } from './protocol/bridge.mjs';
 
@@ -75,23 +74,21 @@ export class App {
     return this.discovery;
   }
 
-  // discover refreshes the anonymous lane's model list (the primary source:
+  // discover refreshes the Zen lane's model list (the primary source:
   // protocol, pricing and limits come straight from /v1/models). The 7.5MB
   // capability catalog is an optional supplement (models.catalog=true) used
   // only to fill gaps and mark deprecated models.
   async discover() {
     try {
-      const [anonymousEntries, catalogData] = await Promise.allSettled([
-        this.anonymousDiscovery(),
+      const [zenEntries, catalogData] = await Promise.allSettled([
+        this.zenDiscovery(),
         this.cfg.models.catalog ? readJson(CAPABILITIES_URL, this.fetch) : Promise.resolve(null),
       ]);
-      // The anonymous list belongs to the Zen tier: the public credential is
-      // served by the Zen lane, so those models are routable there.
-      const anonymousList = anonymousEntries.status === 'fulfilled' ? anonymousEntries.value : [];
-      const zen = anonymousList.length ? decodeLaneEntries(anonymousList) : null;
+      const zenList = zenEntries.status === 'fulfilled' ? zenEntries.value : [];
+      const zen = zenList.length ? decodeLaneEntries(zenList) : null;
       if (!zen) {
         this.telemetry.warn('model discovery returned no lane lists', {
-          anonymous_error: anonymousEntries.status === 'rejected' ? anonymousEntries.reason?.message : '',
+          zen_error: zenEntries.status === 'rejected' ? zenEntries.reason?.message : '',
         });
         return;
       }
@@ -109,17 +106,19 @@ export class App {
     }
   }
 
-  // anonymousDiscovery lists the free tier's models with the public credential.
-  async anonymousDiscovery() {
-    if (!this.cfg.anonymous) return [];
-    const state = this.gateway.anonymousLaneState();
-    if (!state.allowed) return [];
-    try {
-      return await fetchModels(this.cfg.upstream.anonymous, ANONYMOUS_ZEN_KEY, this.fetch);
-    } catch (error) {
-      this.telemetry.warn('anonymous model catalog refresh failed', { error: error.message });
-      return [];
+  // zenDiscovery lists the Zen lane's models with the first configured key,
+  // falling back to the remaining keys when one fails.
+  async zenDiscovery() {
+    let lastError = null;
+    for (const key of this.cfg.zen_keys) {
+      try {
+        return await fetchModels(this.cfg.upstream.zen, key, this.fetch);
+      } catch (error) {
+        lastError = error;
+      }
     }
+    this.telemetry.warn('zen model catalog refresh failed', { error: lastError?.message ?? 'no zen key configured' });
+    return [];
   }
 
   handleRequest(req, res) {

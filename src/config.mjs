@@ -1,7 +1,8 @@
 // Configuration validation and normalization. Configuration comes exclusively
 // from OPENCODE2API_* environment variables (see env.mjs); there is no config
 // file. Unknown fields and invalid values are rejected so a typo never
-// silently disables a feature.
+// silently disables a feature. The only upstream lane is OpenCode Zen,
+// authenticated with the configured zen_keys.
 import crypto from 'node:crypto';
 import { asObject, asString, isObject } from './util.mjs';
 
@@ -9,7 +10,7 @@ export const PROTOCOLS = ['chat', 'responses', 'anthropic', 'systemone'];
 export const EFFORTS = ['', 'auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none'];
 export const TIER_ZEN = 'zen';
 export const TIER_GO = 'go';
-export const ANONYMOUS_UPSTREAM = 'https://opencode.ai/inference';
+export const ZEN_UPSTREAM = 'https://opencode.ai/zen';
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -22,8 +23,8 @@ export const DEFAULTS = Object.freeze({
   listen: '127.0.0.1:8080',
   server_keys: [],
   server_key_metadata: {},
-  anonymous: true,
-  upstream: { anonymous: ANONYMOUS_UPSTREAM, prompt_environment: {} },
+  zen_keys: [],
+  upstream: { zen: ZEN_UPSTREAM, prompt_environment: {} },
   retry: { stream_resume_enabled: false, stream_resume_max_attempts: 1, stream_resume_timeout: 60 },
   models: { refresh_seconds: 300, protocols: {}, aliases: {}, strip_free_suffix: false, free_only: false, catalog: false },
   logging: { level: 'info', dump_request_bodies: false },
@@ -45,7 +46,7 @@ function merge(base, overlay) {
 
 const KNOWN_TOP = new Set(Object.keys(DEFAULTS));
 const KNOWN = {
-  upstream: ['anonymous', 'prompt_environment'],
+  upstream: ['zen', 'prompt_environment'],
   retry: ['stream_resume_enabled', 'stream_resume_max_attempts', 'stream_resume_timeout'],
   models: ['refresh_seconds', 'protocols', 'aliases', 'strip_free_suffix', 'free_only', 'catalog'],
   logging: ['level', 'dump_request_bodies'],
@@ -167,13 +168,13 @@ export function normalize(raw) {
   }
   const cfg = merge(DEFAULTS, raw);
   normalizeServerKeys(cfg);
-  cfg.anonymous = cfg.anonymous !== false;
+  cfg.zen_keys = trimList(cfg.zen_keys, 'zen_keys');
   cfg.listen = asString(cfg.listen).trim();
   if (!cfg.listen) throw new ConfigError('listen must not be empty');
   cfg.upstream = merge(DEFAULTS.upstream, cfg.upstream);
-  cfg.upstream.anonymous = asString(cfg.upstream.anonymous).trim();
-  if (!cfg.upstream.anonymous) cfg.upstream.anonymous = ANONYMOUS_UPSTREAM;
-  validateUrl('upstream.anonymous', cfg.upstream.anonymous);
+  cfg.upstream.zen = asString(cfg.upstream.zen).trim();
+  if (!cfg.upstream.zen) cfg.upstream.zen = ZEN_UPSTREAM;
+  validateUrl('upstream.zen', cfg.upstream.zen);
   const environment = cfg.upstream.prompt_environment;
   if (!isObject(environment)) throw new ConfigError('upstream.prompt_environment must be an object');
   for (const field of ['working_directory', 'workspace_root', 'platform', 'is_git_repo']) {
@@ -188,7 +189,7 @@ export function normalize(raw) {
   }
   if (!cfg.server_keys.length) throw new ConfigError('server_keys must contain at least one local key');
   if (!cfg.server_keys.some((key) => serverKeyEnabled(cfg, key))) throw new ConfigError('at least one server key must remain enabled');
-  if (!cfg.anonymous) throw new ConfigError('this build only serves the anonymous free tier; anonymous must not be disabled');
+  if (!cfg.zen_keys.length) throw new ConfigError('zen_keys must contain at least one OpenCode Zen API key');
   cfg.retry = merge(DEFAULTS.retry, cfg.retry);
   cfg.retry.stream_resume_enabled = cfg.retry.stream_resume_enabled === true;
   if (!(cfg.retry.stream_resume_max_attempts >= 1 && cfg.retry.stream_resume_max_attempts <= 10)) throw new ConfigError('retry.stream_resume_max_attempts must be between 1 and 10');

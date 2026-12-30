@@ -1,4 +1,4 @@
-// Derivation of the upstream identity headers. The free tier validates the
+// Derivation of the upstream identity headers. The upstream validates the
 // session id layout (ses_ + 12 hex + 14 base62) and derives a risk window
 // from its embedded descending timestamp, so every derived session is encoded
 // into that exact shape with a plausible recent date. Official client-minted

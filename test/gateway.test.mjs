@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { normalize } from '../src/config.mjs';
+import { normalize, keyFingerprint } from '../src/config.mjs';
 import { Telemetry } from '../src/telemetry.mjs';
 import { ModelCatalog } from '../src/models.mjs';
 import { Gateway } from '../src/gateway/gateway.mjs';
@@ -22,7 +22,7 @@ function baseConfig(extra = {}) {
   return normalize({
     listen: '127.0.0.1:0',
     server_keys: ['local-key'],
-    anonymous: true,
+    zen_keys: ['sk-zen-test'],
     ...extra,
   });
 }
@@ -46,7 +46,7 @@ function readSseBody(response) {
 
 async function setupGateway(t, upstreamHandler, extraConfig = {}, { populate = true } = {}) {
   const { server, url } = await startServer(upstreamHandler);
-  const cfg = baseConfig({ upstream: { anonymous: url }, ...extraConfig });
+  const cfg = baseConfig({ upstream: { zen: url }, ...extraConfig });
   const telemetry = new Telemetry({ level: 'error' });
   const catalog = new ModelCatalog({ overrides: {}, logger: telemetry });
   if (populate) {
@@ -55,7 +55,7 @@ async function setupGateway(t, upstreamHandler, extraConfig = {}, { populate = t
       go: null,
     });
   }
-  const gateway = new Gateway({ cfg, catalog, telemetry, configPath: 'test.json', fetchImpl: fetch });
+  const gateway = new Gateway({ cfg, catalog, telemetry, fetchImpl: fetch });
   const api = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://x').pathname;
     if (pathname === '/v1/models') return gateway.handleModels(req, res);
@@ -119,7 +119,7 @@ test('chat client to anthropic upstream converts request and response', async (t
   assert.equal(body.choices[0].finish_reason, 'stop');
   assert.equal(body.usage.prompt_tokens, 5);
   assert.ok(received.url.endsWith('/v1/messages?beta=true'), received.url);
-  assert.equal(received.headers['x-api-key'], 'public');
+  assert.equal(received.headers['x-api-key'], 'sk-zen-test');
   assert.equal(received.body.messages[0].content[0].text, 'hi');
   assert.equal(received.body.model, 'model-b-free');
 });
@@ -142,7 +142,7 @@ test('chat client streaming from anthropic upstream transcodes SSE', async (t) =
   assert.ok(text.includes('data: [DONE]'));
 });
 
-test('free model via anonymous lane is shaped and collapses to JSON', async (t) => {
+test('free model on the zen lane is shaped and collapses to JSON', async (t) => {
   let received;
   const { apiBase } = await setupGateway(t, (req, res) => {
     let body = '';
@@ -163,12 +163,39 @@ test('free model via anonymous lane is shaped and collapses to JSON', async (t) 
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.choices[0].message.content, 'free reply');
   assert.equal(body.model, 'model-a-free');
-  assert.equal(received.headers.authorization, 'Bearer public');
+  assert.equal(received.headers.authorization, 'Bearer sk-zen-test');
   assert.equal(received.headers['x-opencode-client'], 'cli');
-  assert.ok(received.headers['user-agent'].startsWith('opencode/latest/'));
+  assert.ok(received.headers['user-agent'].startsWith('opencode/'));
+  // Free models require agent shape even on the key lane: forced streaming,
+  // official CLI prompt and the official tool set (v2 names on a v2 origin).
   assert.equal(received.body.stream, true);
   assert.ok(received.body.messages[0].content.startsWith('You are opencode, an interactive CLI tool'));
   assert.ok(received.body.tools.some((tool) => tool.function.name === 'read'));
+});
+
+test('paid models are routable with a zen key and pass through unshaped', async (t) => {
+  let received;
+  const { apiBase, catalog } = await setupGateway(t, (req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      received = JSON.parse(body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'chatcmpl_2', object: 'chat.completion', created: 1, model: 'paid-model', choices: [{ index: 0, message: { role: 'assistant', content: 'paid reply' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+    });
+  }, {}, { populate: false });
+  catalog.replace({ zen: decodeLaneEntries(laneEntries(['paid-model', 'chat'])), go: null });
+  const listed = await call(apiBase, '/v1/models');
+  assert.ok((await listed.json()).data.some((m) => m.id === 'paid-model'));
+  const response = await call(apiBase, '/v1/chat/completions', { model: 'paid-model', messages: [{ role: 'user', content: 'hi' }] });
+  const body = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.choices[0].message.content, 'paid reply');
+  assert.equal(received.model, 'paid-model');
+  // Paid models keep their original bodies: no forced stream or CLI prompt.
+  assert.equal(received.stream, undefined);
+  assert.deepEqual(received.messages, [{ role: 'user', content: 'hi' }]);
+  assert.equal(received.tools, undefined);
 });
 
 test('free model tools are renamed to wire names and restored in the reply', async (t) => {
@@ -225,7 +252,7 @@ test('anthropic client to responses upstream converts both directions', async (t
   assert.equal(body.usage.input_tokens, 2);
 });
 
-test('unknown model returns 404 and gone model returns 410', async (t) => {
+test('unknown model returns 404 and unsupported model returns 410', async (t) => {
   const { apiBase, catalog } = await setupGateway(t, (req, res) => res.end(), {}, { populate: false });
   catalog.replace({ zen: decodeLaneEntries([]), go: decodeLaneEntries([]), capabilities: { protocols: { zen: new Map([['retired-model', 'chat']]), go: new Map() }, unsupported: { zen: new Set(), go: new Set() }, metadata: { zen: new Map(), go: new Map() }, deprecated: { zen: new Set(), go: new Set() } } });
   const missing = await call(apiBase, '/v1/chat/completions', { model: 'never-existed', messages: [{ role: 'user', content: 'x' }] });
@@ -234,23 +261,43 @@ test('unknown model returns 404 and gone model returns 410', async (t) => {
   assert.equal(gone.status, 410);
 });
 
-test('upstream 429 on anonymous lane surfaces the error and blocks the lane', async (t) => {
+test('upstream 429 fails over to the next zen key and cools the failed one', async (t) => {
   const calls = [];
   const { apiBase, gateway } = await setupGateway(t, (req, res) => {
     calls.push(req.headers.authorization);
+    if (req.headers.authorization === 'Bearer sk-bad') {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Rate limit reached.' } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ id: 'c', object: 'chat.completion', created: 1, model: 'model-a-free', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  }, { zen_keys: ['sk-bad', 'sk-good'] });
+  const response = await call(apiBase, '/v1/chat/completions', { model: 'model-a-free', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls, ['Bearer sk-bad', 'Bearer sk-good']);
+  assert.ok(gateway.zenCooldowns.get(keyFingerprint('sk-bad')) > Date.now());
+  // The cooled key is skipped on the next request.
+  const again = await call(apiBase, '/v1/chat/completions', { model: 'model-a-free', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(again.status, 200);
+  assert.deepEqual(calls.slice(2), ['Bearer sk-good']);
+});
+
+test('all keys rate-limited surfaces 429 without blocking later requests', async (t) => {
+  const calls = [];
+  const { apiBase } = await setupGateway(t, (req, res) => {
+    calls.push(req.headers.authorization);
     res.writeHead(429, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ type: 'error', error: { type: 'FreeUsageLimitError', message: 'Free usage limit reached.' } }));
+    res.end(JSON.stringify({ error: { message: 'Rate limit reached.' } }));
   });
   const response = await call(apiBase, '/v1/chat/completions', { model: 'model-a-free', messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(response.status, 429);
-  assert.deepEqual(calls, ['Bearer public']);
-  // The lane is now blocked; the next request fails fast without upstream I/O.
-  const blocked = await call(apiBase, '/v1/chat/completions', { model: 'model-a-free', messages: [{ role: 'user', content: 'hi' }] });
-  const body = await blocked.json();
-  assert.equal(blocked.status, 503);
-  assert.equal(body.error.type, 'free_tier_ip_blocked');
-  assert.equal(calls.length, 1);
-  assert.equal(gateway.anonymousLaneState().allowed, false);
+  const body = await response.json();
+  assert.equal(body.error.type, 'rate_limit_error');
+  // A single key in cooldown is still attempted: no instance-wide breaker.
+  const second = await call(apiBase, '/v1/chat/completions', { model: 'model-a-free', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(second.status, 429);
+  assert.equal(calls.length, 2);
 });
 
 test('health reports catalog status without a key', async (t) => {
@@ -261,4 +308,5 @@ test('health reports catalog status without a key', async (t) => {
   assert.equal(response.status, 200);
   assert.equal(body.status, 'ok');
   assert.equal(body.models.zen, 1);
+  assert.equal(body.credentials.zen_keys, 1);
 });

@@ -1,4 +1,4 @@
-// Best-effort continuation of interrupted anonymous Chat-to-Chat text
+// Best-effort continuation of interrupted Chat-to-Chat text
 // streams. When a segment ends without a terminal event, a new request is
 // sent containing the delivered partial answer plus a continuation
 // instruction; downstream response IDs stay stable, a small exact text

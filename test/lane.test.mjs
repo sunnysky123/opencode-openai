@@ -63,18 +63,23 @@ test('lane discovery drives routing, free detection and metadata without the cat
   assert.equal(catalog.protocolFor('paid-model', 'zen'), 'anthropic');
   assert.equal(catalog.isFreeModel('free-model'), true);
   assert.equal(catalog.isFreeModel('paid-model'), false);
-  const route = catalog.route('free-model', { hasAnonymous: true });
-  assert.equal(route.anonymous, true);
+  const route = catalog.route('free-model', { hasZenKeys: true });
+  assert.equal(route.anonymous, false);
+  assert.deepEqual(route.keyTiers, ['zen']);
   const meta = catalog.metadataFor('paid-model');
   assert.equal(meta.context_window, 200000);
   assert.equal(meta.cost.input, 1);
-  const listed = catalog.list({ hasAnonymous: true });
+  const listed = catalog.list({ hasZenKeys: true });
   assert.ok(listed.some((m) => m.id === 'free-model'));
-  // Paid models are not routable in the anonymous-only build.
-  assert.ok(!listed.some((m) => m.id === 'paid-model'));
-  const paidRoute = catalog.route('paid-model', { hasAnonymous: true });
-  assert.ok(paidRoute instanceof Error);
-  assert.equal(paidRoute.status, 410);
+  // Paid models are routable with a Zen key.
+  assert.ok(listed.some((m) => m.id === 'paid-model'));
+  const paidRoute = catalog.route('paid-model', { hasZenKeys: true });
+  assert.equal(paidRoute.tier, 'zen');
+  assert.equal(paidRoute.protocol, 'anthropic');
+  // Without keys nothing is routable.
+  const keyless = catalog.route('paid-model', { hasZenKeys: false });
+  assert.ok(keyless instanceof Error);
+  assert.equal(keyless.status, 410);
 });
 
 test('optional catalog fills gaps and marks deprecated without overriding lane protocols', () => {

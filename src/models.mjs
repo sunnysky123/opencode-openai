@@ -1,7 +1,7 @@
 // Model discovery and routing: the OpenCode capability/pricing catalog, the
-// per-tier /v1/models lists, native protocols per tier, free detection, and
-// the route plan for one model given the configured credentials. All state
-// is in-memory for the instance lifetime (serverless-friendly, no disk I/O).
+// Zen lane /v1/models list, native protocols, free detection, and the route
+// plan for one model given the configured Zen keys. All state is in-memory
+// for the instance lifetime (serverless-friendly, no disk I/O).
 import { asArray, asObject, asString, numberAt } from './util.mjs';
 import { TIER_GO, TIER_ZEN } from './config.mjs';
 import { ANTHROPIC, CHAT, RESPONSES, SYSTEM_ONE, isProtocol } from './protocol/bridge.mjs';
@@ -49,7 +49,7 @@ export class PricingRegistry {
     return this.ready && Date.now() - this.updatedAt > METADATA_REFRESH_MS;
   }
 
-  // decide reports whether a model counts as free for the anonymous lane.
+  // decide reports whether a model counts as free (zero-cost metadata).
   decide(model) {
     const nameFree = isFreeModelName(model);
     const fallback = (source) => (nameFree ? { allowed: true, source: 'name_free', known: false } : { allowed: false, source, known: false });
@@ -335,13 +335,13 @@ export class ModelCatalog {
     return this.zen.size === 0 && this.go.size === 0 && this.nativeProtocols[TIER_ZEN].size === 0 && this.nativeProtocols[TIER_GO].size === 0;
   }
 
-  anonymousDecision(model) {
+  freeDecision(model) {
     if (this.pricing) return this.pricing.decide(model);
     return isFreeModelName(model) ? { allowed: true, source: 'name_fallback_metadata_pending', known: false } : { allowed: false, source: 'metadata_pending', known: false };
   }
 
   isFreeModel(model) {
-    return this.anonymousDecision(model).allowed;
+    return this.freeDecision(model).allowed;
   }
 
   // resolveAlias maps a client-facing name onto its upstream ID.
@@ -369,34 +369,34 @@ export class ModelCatalog {
     return Object.assign(new Error(`model "${model}" is not a free model and models.free_only is enabled`), { status: 404, type: 'model_not_found' });
   }
 
-  // route builds the plan for one model. Only the anonymous free lane exists.
-  route(model, { hasAnonymous }) {
+  // route builds the plan for one model. The Zen key lane serves every
+  // advertised model whose protocol is supported.
+  route(model, { hasZenKeys }) {
     const freeError = this.freeOnlyError(model);
     if (freeError) return freeError;
-    const decision = this.anonymousDecision(model);
     const zenSupported = this.overrides.has(model) || !this.unsupported[TIER_ZEN].has(model);
     const advertised = this.catalogPending || this.zen.has(model) || this.go.has(model);
-    if (hasAnonymous && decision.allowed && zenSupported && advertised) {
+    if (hasZenKeys && zenSupported && advertised) {
       const protocol = this.protocolFor(model, TIER_ZEN);
-      return { id: model, tier: TIER_ZEN, protocol, protocols: { [TIER_ZEN]: protocol }, anonymous: true, keyTiers: [] };
+      return { id: model, tier: TIER_ZEN, protocol, protocols: { [TIER_ZEN]: protocol }, anonymous: false, keyTiers: [TIER_ZEN] };
     }
     if (!this.known(model)) return Object.assign(new Error(`model "${model}" is not a known model`), { status: 404, type: 'model_not_found' });
-    return Object.assign(new Error(`model "${model}" is not a free model; this build only serves the anonymous free tier`), { status: 410, type: 'model_gone' });
+    return Object.assign(new Error(`model "${model}" is not available on the OpenCode Zen lane`), { status: 410, type: 'model_gone' });
   }
 
   // list returns the routable models with their public names and metadata.
-  list({ hasAnonymous }) {
+  list({ hasZenKeys }) {
     const ids = new Set([...this.zen, ...this.go]);
     if (this.catalogPending) for (const tier of [TIER_ZEN, TIER_GO]) for (const model of this.nativeProtocols[tier].keys()) ids.add(model);
     const out = [];
     const seen = new Set();
     const push = (publicName, upstreamId) => {
       if (seen.has(publicName)) return;
-      const route = this.route(upstreamId, { hasAnonymous });
+      const route = this.route(upstreamId, { hasZenKeys });
       if (route instanceof Error) return;
       seen.add(publicName);
       const meta = this.metadataFor(upstreamId);
-      const tier = route.anonymous ? TIER_ZEN : route.tier;
+      const tier = route.tier;
       out.push({
         id: publicName,
         object: 'model',
@@ -441,11 +441,11 @@ export class ModelCatalog {
     };
   }
 
-  snapshot({ hasAnonymous } = {}) {
+  snapshot({ hasZenKeys } = {}) {
     const supported = (model) => this.tierSupported(model, TIER_ZEN) || this.tierSupported(model, TIER_GO);
     const zen = [...this.zen].filter(supported).length;
     const go = [...this.go].filter(supported).length;
-    const exposed = hasAnonymous === undefined ? zen + go : this.list({ hasAnonymous }).length;
+    const exposed = hasZenKeys === undefined ? zen + go : this.list({ hasZenKeys }).length;
     return { zen, go, total: new Set([...this.zen, ...this.go]).size, exposed, updated_at: this.updatedAt ? new Date(this.updatedAt).toISOString() : undefined, stale: this.stale };
   }
 }
